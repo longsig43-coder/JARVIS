@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#050b14;color:#e4f4ff;font:15px/1.65 sans-serif;display:flex;flex-direction:column;height:100vh}
+button,input,textarea{font:inherit;color:inherit;background:#0d1828;border:1px solid #1d3a55;border-radius:10px;padding:7px 10px}
+header{display:flex;gap:6px;align-items:center;padding:8px 10px;border-bottom:1px solid #1d3a55}
+header b{flex:1;color:#38d8ff;letter-spacing:.2em}
+header button{font-size:12px}
+button.on{color:#38d8ff;border-color:#38d8ff}
+main{flex:1;overflow-y:auto;padding:12px}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:14px}
+.user{background:#103452;border-radius:14px;padding:8px 12px;margin-left:12%}
+.code{border:1px solid #1d3a55;border-radius:10px;margin:6px 0;white-space:normal}
+.code div{display:flex;gap:6px;justify-content:flex-end;padding:4px 8px}
+.code pre{overflow-x:auto;padding:10px;font:12px/1.5 monospace;white-space:pre}
+.small{font-size:12px;color:#86a9c4}
+footer{display:flex;gap:6px;padding:8px 10px;border-top:1px solid #1d3a55}
+textarea{flex:1;min-width:0;resize:none;font-size:16px}
+dialog{margin:auto;width:92%;max-height:90vh;background:#0d1828;color:#e4f4ff;border:1px solid #38d8ff;border-radius:14px;padding:12px}
+dialog::backdrop{background:#000b}
+dialog input,dialog textarea{width:100%;margin:4px 0;background:#050b14}
+fieldset{border:1px solid #1d3a55;border-radius:10px;padding:8px;margin:8px 0}
+</style></head><body>
+<header><b>J.A.R.V.I.S.</b><button id="tts">読み上げ</button><button id="cfg">設定</button><button id="clear">新規</button></header>
+<main id="log"></main>
+<footer><button id="mic">🎤</button><textarea id="input" rows="2" placeholder="話しかける…"></textarea><button id="send">送信</button></footer>
+<dialog id="dlg">
+<p class="small">使いたいサービスのAPIキーを入れてください(1つでも動きます)。上から順に試し、上限やエラーなら次に切り替えます。</p>
+<div id="providers"></div>
+<b>覚えておくこと</b><textarea id="mem" rows="3"></textarea>
+<button id="save">保存して閉じる</button>
+</dialog>
+<script>
+const P=[
+ {id:'gemini',name:'Google Gemini',base:'https://generativelanguage.googleapis.com/v1beta/openai',model:'gemini-flash-latest'},
+ {id:'groq',name:'Groq',base:'https://api.groq.com/openai/v1',model:''},
+ {id:'openrouter',name:'OpenRouter',base:'https://openrouter.ai/api/v1',model:'openrouter/free'}
+];
+const $=id=>document.getElementById(id);
+const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const set=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
+let hist=get('hist',[]),speak=false,seq=0,busy=false,turn=0;
+const waiting={};
+window.onResponse=(id,status,text)=>{waiting[id]?.({status,text});delete waiting[id]};
+window.onVoice=t=>{$('input').value+=t};
+const request=(url,key,body)=>new Promise(r=>{const id=++seq;waiting[id]=r;Native.request(id,url,key,body?JSON.stringify(body):'')});
+const conf=()=>get('conf',{});
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+function render(box,text){
+  box.replaceChildren();
+  text.split(/```/).forEach((part,i)=>{
+    if(i%2===0){box.append(part);return}
+    const nl=part.indexOf('\n'),lang=part.slice(0,nl).trim().toLowerCase(),code=part.slice(nl+1);
+    const w=el('div',null,'code'),bar=el('div'),c=el('button','コピー');
+    c.onclick=()=>{Native.copy(code);c.textContent='✓'};bar.append(c);
+    if(lang==='html'){const r=el('button','▶ 実行');r.onclick=()=>Native.preview(code);bar.append(r)}
+    w.append(bar,el('pre',code));box.append(w);
+  });
+}
+function add(m){const d=el('div',null,'msg'+(m.role==='user'?' user':''));if(m.role==='user')d.textContent=m.content;else{render(d,m.content);if(m.by)d.append(el('div',m.by,'small'))}$('log').append(d);$('log').scrollTop=$('log').scrollHeight;return d}
+function redraw(){$('log').replaceChildren();hist.forEach(add);if(!hist.length)$('log').append(el('p','ご用件をどうぞ。最初に「設定」でAPIキーを入れてください。','small'))}
+async function chat(messages){
+  const c=conf(),errors=[];
+  for(const p of P){
+    const s=c[p.id]||{},model=s.model||p.model;
+    if(!s.key)continue;
+    if(!model){errors.push(p.name+': 設定でモデルを選んでください');continue}
+    const r=await request(p.base+'/chat/completions',s.key,{model,messages});
+    if(r.status===200){
+      try{const t=JSON.parse(r.text).choices[0].message.content;if(t)return{content:t,by:p.name+' / '+model}}catch(e){}
+    }
+    errors.push(p.name+': '+(r.status===429?'無料枠の上限':r.status===401||r.status===403?'キーを確認してください':'エラー '+r.status));
+  }
+  return{content:'⚠ 応答できませんでした。\n'+(errors.join('\n')||'「設定」でAPIキーを入れてください。')};
+}
+async function send(){
+  const text=$('input').value.trim();if(!text||busy)return;
+  busy=true;$('send').disabled=true;$('input').value='';
+  if(!hist.length)$('log').replaceChildren();
+  const u={role:'user',content:text};hist.push(u);add(u);
+  const wait=add({role:'assistant',content:'考えています…'}),my=turn;
+  const system='あなたは有能で落ち着いたアシスタント「ジャービス」。日本語で簡潔に答える。プログラムは省略せずコードブロックで出し、画面で動くものは単一のHTMLにする。端末の操作はできない。現在日時: '+new Date().toLocaleString('ja-JP')+'\n覚えておくこと: '+get('mem','');
+  const a=await chat([{role:'system',content:system},...hist.slice(-12).map(m=>({role:m.role,content:m.content}))]);
+  busy=false;$('send').disabled=false;
+  if(my!==turn)return;
+  wait.remove();hist.push({role:'assistant',...a});add(hist[hist.length-1]);
+  hist=hist.slice(-60);set('hist',hist);
+  if(speak)Native.speak(a.content.replace(/```[\s\S]*?(```|$)/g,'コードを表示しました。').replace(/[*#`]/g,'').slice(0,600));
+}
+function settings(){
+  const c=conf();$('providers').replaceChildren();
+  P.forEach(p=>{
+    const s=c[p.id]||{},f=el('fieldset'),key=el('input'),model=el('input'),btn=el('button','モデル一覧を取得'),list=el('datalist');
+    key.type='password';key.id=p.id+'-key';key.placeholder='APIキー';key.value=s.key||'';
+    model.id=p.id+'-model';model.placeholder='モデル名';model.value=s.model||p.model;list.id=p.id+'-list';model.setAttribute('list',list.id);
+    const info=el('div','','small');
+    btn.onclick=async()=>{
+      info.textContent='取得中…';
+      const r=await request(p.base+'/models',key.value.trim());
+      try{
+        const ids=JSON.parse(r.text).data.map(m=>m.id.replace(/^models\//,'')).filter(i=>p.id!=='openrouter'||/free/.test(i));
+        list.replaceChildren(...ids.map(i=>{const o=el('option');o.value=i;return o}));
+        model.value='';info.textContent=ids.length+'件。モデル欄をタップして選んでください';
+      }catch(e){info.textContent='取得できません('+r.status+')。キーを確認してください'}
+    };
+    f.append(el('b',p.name),key,model,list,btn,info);$('providers').append(f);
+  });
+  $('mem').value=get('mem','');$('dlg').showModal();
+}
+$('save').onclick=()=>{const c={};P.forEach(p=>c[p.id]={key:$(p.id+'-key').value.trim(),model:$(p.id+'-model').value.trim()});set('conf',c);set('mem',$('mem').value);$('dlg').close()};
+$('cfg').onclick=settings;
+$('send').onclick=send;
+$('mic').onclick=()=>Native.listen();
+$('tts').onclick=()=>{speak=!speak;$('tts').classList.toggle('on',speak);if(!speak)Native.stopSpeaking()};
+$('clear').onclick=()=>{turn++;hist=[];set('hist',[]);redraw()};
+redraw();
+</script></body></html>
