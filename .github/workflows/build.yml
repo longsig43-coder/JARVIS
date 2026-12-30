@@ -1,0 +1,26 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -e
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d $ANDROID_HOME/platforms/android-* | sort -V | tail -1)/android.jar
+          mkdir -p assets obj dex
+          cp index.html assets/
+          $BT/aapt2 link -o base.apk -I $JAR --manifest AndroidManifest.xml -A assets --min-sdk-version 24 --target-sdk-version 34
+          javac -encoding utf-8 -source 8 -target 8 -classpath $JAR -d obj MainActivity.java
+          $BT/d8 --release --lib $JAR --min-api 24 --output dex $(find obj -name '*.class')
+          zip -j base.apk dex/classes.dex
+          $BT/zipalign -f 4 base.apk aligned.apk
+          $BT/apksigner sign --ks my.keystore --ks-pass pass:jarvis-local --out jarvis.apk aligned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-apk
+          path: jarvis.apk
